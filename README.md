@@ -29,10 +29,10 @@ Click the panel icon or press a hotkey, speak, and your speech is transcribed of
 - **Dark/Light mode**: follows GNOME system color scheme
 - **Settings & theme export/import** as JSON
 - **Optional GNOME notifications** (disabled by default)
-- **Clipboard integration**: transcribed text is automatically copied
+- **Clipboard integration**: Jane copies the text; the extension sets it through GNOME Shell
 - **Multiple Whisper models**: tiny / base / small / medium
-- **CLI control**: `--toggle`, `--start`, `--stop`, `--status` for hotkey integration
-- **D-Bus service**: headless backend communicates with the extension via `de.jt.Dictate`
+- **CLI control**: `--toggle`, `--start`, `--stop` forward to `jane diktat ...`
+- **D-Bus engine**: `io.janeway.Dictate1.Transcribe(path, language)`; `de.jt.Dictate` stays as an alias
 
 ## Demo
 
@@ -84,8 +84,7 @@ After installation:
 # On Wayland: log out and back in for the extension to load
 # On X11: Alt+F2 -> r -> Enter
 
-# Start the backend
-jt-dictate
+# The engine starts on demand (D-Bus activation); by hand: jt-dictate --engine
 ```
 
 ### Manual Dependency Installation
@@ -94,17 +93,17 @@ If the install script doesn't work for your distro, install these manually:
 
 **Arch:**
 ```bash
-sudo pacman -S python python-pip python-gobject python-dbus libnotify portaudio wl-clipboard
+sudo pacman -S python python-pip python-gobject python-dbus libnotify wl-clipboard
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install python3 python3-pip python3-gobject python3-dbus libnotify portaudio-devel wl-clipboard
+sudo dnf install python3 python3-pip python3-gobject python3-dbus libnotify wl-clipboard
 ```
 
 **Debian / Ubuntu:**
 ```bash
-sudo apt install python3 python3-pip python3-venv python3-gi python3-dbus libnotify-bin libportaudio2 portaudio19-dev wl-clipboard
+sudo apt install python3 python3-pip python3-venv python3-gi python3-dbus libnotify-bin wl-clipboard
 ```
 
 Then run `./install.sh` again.
@@ -123,21 +122,27 @@ When recording starts, a floating pill overlay appears on screen with:
 
 ### CLI
 ```bash
-jt-dictate              # Start backend
-jt-dictate --toggle     # Toggle recording (for hotkeys)
-jt-dictate --start      # Start recording
-jt-dictate --stop       # Stop recording
-jt-dictate --status     # Show status
+jt-dictate --engine     # Start the engine by hand (normally D-Bus activated)
+jt-dictate --toggle     # = jane diktat toggle
+jt-dictate --start      # = jane diktat start
+jt-dictate --stop       # = jane diktat stop
 ```
 
 ### Hotkey Setup
 
-1. Open **Settings -> Keyboard -> Keyboard Shortcuts**
-2. Scroll to **Custom Shortcuts** and click **+**
-3. Set:
-   - Name: `JT Dictate Toggle`
-   - Command: `jt-dictate --toggle`
-   - Shortcut: e.g. `Super+D`
+Jane sets up the shortcut (`Super+D`, command `jane diktat toggle`). Without Jane, add a
+custom shortcut in **Settings -> Keyboard -> Keyboard Shortcuts** with that command.
+
+## With Jane
+
+janeway-dictate is the speech recognition engine for Jane (`janeway-device`). Jane records
+(`jane diktat toggle`, key, pill click) and sends the file to the engine:
+
+- `io.janeway.Dictate1` on the session bus, path `/io/janeway/Dictate1`:
+  `Transcribe(s path, s language) -> (s text, d duration_s)`; signals `ModelProgress(s, d)` and `Done(s id, s text)`.
+  Only regular files up to 200 MB under `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME` or `/tmp` are accepted. The text never reaches the log.
+- The pill listens to `io.janeway.Device1.Dictation` (`Levels`, `State`, `Copied`) and `io.janeway.Dictate1.ModelProgress`; it records nothing itself.
+- The old `de.jt.Dictate` name (`Toggle`/`Start`/`Stop`/`Status`) remains as an alias for one year.
 
 ## Customization
 
@@ -214,7 +219,10 @@ The model is downloaded automatically on first use.
 ## Architecture
 
 ```
-jt-dictate.py          # Headless Python backend (D-Bus service, audio, whisper)
+jt-dictate.py          # Headless engine (D-Bus service io.janeway.Dictate1, whisper)
+dictate_path.py        # Path check for Transcribe (no D-Bus/whisper import)
+dbus/                  # D-Bus activation files (@BIN@ filled in by install.sh)
+tests/test_pfad.py     # python3 -m unittest tests.test_pfad
 extension/
   extension.js              # GNOME Shell Extension (panel icon, pill overlay, visualizations)
   prefs.js                  # Preferences panel (Adw/GTK4)
@@ -224,7 +232,7 @@ install.sh                  # Installation script (multi-distro: pacman, dnf, ap
 requirements.txt            # Python dependencies
 ```
 
-The backend runs as a headless GLib MainLoop process. The GNOME Shell Extension provides the UI and communicates with the backend over D-Bus. All D-Bus calls are fully async to prevent desktop freezes.
+The engine runs as a headless GLib MainLoop process, started by D-Bus activation. The GNOME Shell Extension only shows state received as D-Bus signals; `Transcribe` answers asynchronously from a worker thread.
 
 Settings are stored in `~/.config/jt-dictate/settings.json`.
 

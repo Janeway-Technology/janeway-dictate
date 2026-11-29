@@ -18,38 +18,12 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 
 const SHELL_MAJOR = parseInt(Config.PACKAGE_VERSION.split('.')[0]);
 
-const DBUS_NAME = 'de.jt.Dictate';
-const DBUS_PATH = '/de/jt/Dictate';
-const DBUS_INTERFACE = 'de.jt.Dictate';
-
-const DictateInterfaceXml = `
-<node>
-  <interface name="${DBUS_INTERFACE}">
-    <method name="Toggle"/>
-    <method name="Start"/>
-    <method name="Stop"/>
-    <method name="Status">
-      <arg type="s" direction="out"/>
-    </method>
-    <signal name="AudioLevels">
-      <arg type="ad" name="levels"/>
-    </signal>
-    <signal name="ModelProgress">
-      <arg type="s" name="message"/>
-      <arg type="d" name="progress"/>
-    </signal>
-    <signal name="Copied">
-      <arg type="s" name="text"/>
-    </signal>
-  </interface>
-</node>
-`;
-
-const DictateNodeInfo = Gio.DBusNodeInfo.new_for_xml(DictateInterfaceXml);
-const DictateIfaceInfo = DictateNodeInfo.lookup_interface(DBUS_INTERFACE);
-
-// D-Bus Call Timeout in ms
-const DBUS_TIMEOUT_MS = 2000;
+// Quellen: jane-dictation (Aufnahme, Pegel, Zustand, Text) und die Engine
+// janeway-dictate (Modell-Fortschritt). Die Pille besitzt keine eigene Aufnahme.
+const DICTATION_PATH = '/io/janeway/Device1/Dictation';
+const DICTATION_INTERFACE = 'io.janeway.Device1.Dictation';
+const ENGINE_PATH = '/io/janeway/Dictate1';
+const ENGINE_INTERFACE = 'io.janeway.Dictate1';
 
 // Persistente NotificationSource
 let _notifySource = null;
@@ -1266,12 +1240,8 @@ class DictateIndicator extends PanelMenu.Button {
 
         this._extension = extension;
         this._isRecording = false;
-        this._proxy = null;
-        this._proxyReady = false;
-        this._statusCheckId = null;
-        this._reconnectIds = [];
+        this._subs = [];
         this._destroyed = false;
-        this._backendStarting = false;
         this._toggleInFlight = false;
         this._settings = Object.assign({}, DEFAULT_SETTINGS);
 
@@ -1288,21 +1258,7 @@ class DictateIndicator extends PanelMenu.Button {
         // Recording Pill
         this._pill = null;
 
-        // Erkannten Text über die Shell in die Zwischenablage legen (Wayland, ohne
-        // wl-clipboard). Eigenes Abo statt Proxy: kommt auch an, während der Proxy
-        // nach einem Backend-Neustart noch nicht wieder verbunden ist.
-        this._copiedSub = Gio.DBus.session.signal_subscribe(
-            null, DBUS_INTERFACE, 'Copied', DBUS_PATH, null, Gio.DBusSignalFlags.NONE,
-            (_c, _sender, _path, _iface, _signal, params) => {
-                if (!this._destroyed)
-                    St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, params.deepUnpack()[0]);
-            });
-
-        // D-Bus Proxy
-        this._connectProxyOrStartBackend();
-
-        // Status-Check
-        this._startStatusCheck();
+        this._subscribe();
     }
 
     _loadSettingsSync() {
@@ -1362,74 +1318,54 @@ class DictateIndicator extends PanelMenu.Button {
         }
     }
 
-    _connectProxy() {
-        if (this._destroyed) return;
+    _subscribe() {
+        const sub = (iface, path, handler) => {
+            this._subs.push(Gio.DBus.session.signal_subscribe(
+                null, iface, null, path, null, Gio.DBusSignalFlags.NONE,
+                (_c, _sender, _path, _iface, signal, params) => {
+                    if (!this._destroyed)
+                        handler(signal, params);
+                }));
+        };
 
-        if (this._signalId && this._proxy) {
-            this._proxy.disconnect(this._signalId);
-            this._signalId = null;
-        }
-
-        this._proxyReady = false;
-        this._proxy = null;
-
-        Gio.DBusProxy.new(
-            Gio.DBus.session,
-            Gio.DBusProxyFlags.DO_NOT_AUTO_START,
-            DictateIfaceInfo,
-            DBUS_NAME,
-            DBUS_PATH,
-            DBUS_INTERFACE,
-            null,
-            (source, result) => {
-                if (this._destroyed) return;
-                try {
-                    let proxy = Gio.DBusProxy.new_finish(result);
-                    if (proxy.get_name_owner() !== null) {
-                        this._proxy = proxy;
-                        this._proxy.set_default_timeout(DBUS_TIMEOUT_MS);
-                        this._proxyReady = true;
-                        this._backendStarting = false;
-
-                        this._signalId = this._proxy.connect('g-signal', (p, sender, signalName, params) => {
-                            if (this._destroyed) return;
-                            if (signalName === 'AudioLevels' && this._pill) {
-                                let levelsVariant = params.get_child_value(0);
-                                let levels = [];
-                                let n = levelsVariant.n_children();
-                                for (let i = 0; i < n; i++)
-                                    levels.push(levelsVariant.get_child_value(i).get_double());
-                                this._pill.setRealLevels(levels);
-                            } else if (signalName === 'ModelProgress') {
-                                let message = params.get_child_value(0).unpack();
-                                let progress = params.get_child_value(1).get_double();
-                                this._setLoadingState(message, progress);
-                            }
-                        });
-                    }
-                } catch (e) {
-                    // Proxy creation failed
-                }
+        sub(DICTATION_INTERFACE, DICTATION_PATH, (signal, params) => {
+            if (signal === 'Levels') {
+                if (!this._pill) return;
+                const v = params.get_child_value(0);
+                const levels = [];
+                for (let i = 0; i < v.n_children(); i++)
+                    levels.push(v.get_child_value(i).get_double());
+                this._pill.setRealLevels(levels);
+            } else if (signal === 'State') {
+                this._onState(params.get_child_value(0).get_string()[0]);
+            } else if (signal === 'Copied') {
+                // Über die Shell statt wl-copy: funktioniert unter Mutter zuverlässig.
+                St.Clipboard.get_default().set_text(
+                    St.ClipboardType.CLIPBOARD, params.get_child_value(0).get_string()[0]);
             }
-        );
-    }
+        });
 
-    _connectProxyOrStartBackend() {
-        if (this._destroyed) return;
-        this._isBackendOnBus((onBus) => {
-            if (this._destroyed) return;
-            if (onBus) {
-                this._connectProxy();
-            } else {
-                this._startBackend();
+        sub(ENGINE_INTERFACE, ENGINE_PATH, (signal, params) => {
+            if (signal === 'ModelProgress') {
+                this._setLoadingState(
+                    params.get_child_value(0).get_string()[0],
+                    params.get_child_value(1).get_double());
             }
         });
     }
 
-    _ensureProxy() {
-        if (this._destroyed) return;
-        if (!this._proxy || !this._proxyReady) {
-            this._connectProxy();
+    _onState(state) {
+        if (state === 'recording') {
+            this._setRecordingState(true);
+        } else if (state === 'transcribing') {
+            this._setProcessingState();
+        } else if (this._wasProcessing && this._pill) {
+            // idle nach der Texterkennung: Fertig-Animation, die Pille zerstört sich selbst
+            this._wasProcessing = false;
+            this._pill.setDone();
+            this._setIdleStateWithoutPillDestroy();
+        } else {
+            this._setRecordingState(false);
         }
     }
 
@@ -1486,12 +1422,6 @@ class DictateIndicator extends PanelMenu.Button {
         settingsMenu.menu.addMenuItem(prefsItem);
 
         this.menu.addMenuItem(settingsMenu);
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        let startBackendItem = new PopupMenu.PopupMenuItem('Backend starten');
-        startBackendItem.connect('activate', () => this._startBackend());
-        this.menu.addMenuItem(startBackendItem);
 
         this._loadSettings();
     }
@@ -1568,172 +1498,28 @@ class DictateIndicator extends PanelMenu.Button {
         this._maybeNotify('JT Dictate', `Modell '${model}' wird beim nächsten Start geladen`);
     }
 
-    _isBackendOnBus(callback) {
-        Gio.DBus.session.call(
-            'org.freedesktop.DBus',
-            '/org/freedesktop/DBus',
-            'org.freedesktop.DBus',
-            'NameHasOwner',
-            new GLib.Variant('(s)', [DBUS_NAME]),
-            new GLib.VariantType('(b)'),
-            Gio.DBusCallFlags.NONE,
-            500,
-            null,
-            (connection, result) => {
-                try {
-                    let reply = connection.call_finish(result);
-                    callback(reply.get_child_value(0).get_boolean());
-                } catch (e) {
-                    callback(false);
-                }
-            }
-        );
-    }
-
-    _startBackend() {
-        if (this._destroyed) return;
-        if (this._backendStarting) return;
-        this._backendStarting = true;
-
-        this._isBackendOnBus((onBus) => {
-            if (this._destroyed) return;
-
-            if (onBus) {
-                this._backendStarting = false;
-                this._connectProxy();
-                return;
-            }
-
-            try {
-                GLib.spawn_command_line_async('nice -n 10 jt-dictate');
-                this._maybeNotify('JT Dictate', 'Backend wird gestartet...');
-
-                let attempts = 0;
-                const tryConnect = () => {
-                    if (this._destroyed) return GLib.SOURCE_REMOVE;
-                    attempts++;
-
-                    this._isBackendOnBus((found) => {
-                        if (this._destroyed) return;
-                        if (found) {
-                            this._connectProxy();
-                            this._backendStarting = false;
-                            return;
-                        }
-                        if (attempts < 10) {
-                            let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, tryConnect);
-                            this._reconnectIds.push(id);
-                        } else {
-                            this._backendStarting = false;
-                            this._maybeNotify('JT Dictate', 'Backend konnte nicht gestartet werden.');
-                        }
-                    });
-                    return GLib.SOURCE_REMOVE;
-                };
-
-                let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, tryConnect);
-                this._reconnectIds.push(id);
-            } catch (e) {
-                this._backendStarting = false;
-                this._maybeNotify('JT Dictate', `Fehler beim Starten: ${e.message}`);
-            }
-        });
-    }
-
     _toggle() {
         if (this._toggleInFlight) return;
-
-        if (!this._proxyReady) {
-            this._maybeNotify('JT Dictate', 'Backend nicht erreichbar. Starte Backend...');
-            this._startBackend();
-            return;
-        }
-
         this._toggleInFlight = true;
 
-        // Optimistic UI Update
-        if (this._isRecording) {
-            this._setProcessingState();
-        } else {
-            this._setRecordingState(true);
-        }
-
-        this._proxy.call(
-            'Toggle', null,
-            Gio.DBusCallFlags.NONE, DBUS_TIMEOUT_MS, null,
-            (proxy, result) => {
+        // Der Zustand kommt allein über das State-Signal von jane-dictation.
+        try {
+            const proc = Gio.Subprocess.new(
+                ['jane', 'diktat', 'toggle'],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+            proc.wait_check_async(null, (p, result) => {
                 this._toggleInFlight = false;
-                if (this._destroyed) return;
-
                 try {
-                    proxy.call_finish(result);
-                    this._updateStatus();
+                    p.wait_check_finish(result);
                 } catch (e) {
-                    this._setRecordingState(false);
-                    this._maybeNotify('JT Dictate', 'Backend nicht erreichbar. Starte Backend...');
-                    this._proxyReady = false;
-                    this._proxy = null;
-                    this._startBackend();
+                    if (!this._destroyed)
+                        this._maybeNotify('JT Dictate', 'Diktat konnte nicht umgeschaltet werden (jane diktat toggle).');
                 }
-            }
-        );
-    }
-
-    _updateStatus() {
-        if (this._destroyed) return;
-        if (this._toggleInFlight) return;
-
-        if (!this._proxyReady) {
-            this._setRecordingState(false);
-            if (this._backendStarting) {
-                this._statusItem.label.text = 'Backend startet...';
-            } else {
-                this._statusItem.label.text = 'Backend nicht gestartet';
-                this._isBackendOnBus((onBus) => {
-                    if (this._destroyed) return;
-                    if (onBus) this._connectProxy();
-                });
-            }
-            return;
+            });
+        } catch (e) {
+            this._toggleInFlight = false;
+            this._maybeNotify('JT Dictate', `Jane nicht gefunden: ${e.message}`);
         }
-
-        this._proxy.call(
-            'Status', null,
-            Gio.DBusCallFlags.NONE, DBUS_TIMEOUT_MS, null,
-            (proxy, result) => {
-                if (this._destroyed) return;
-
-                try {
-                    let reply = proxy.call_finish(result);
-                    let status = reply.get_child_value(0).unpack();
-
-                    if (status === 'loading') {
-                        this._setLoadingState('Modell wird geladen...', -1);
-                    } else if (status === 'recording') {
-                        this._setRecordingState(true);
-                    } else if (status === 'processing') {
-                        this._setProcessingState();
-                    } else {
-                        // idle — wenn vorher processing war, done-Animation abspielen
-                        if (this._wasProcessing && this._pill) {
-                            this._wasProcessing = false;
-                            this._pill.setDone();
-                            // Pill wird sich selbst zerstoeren via onDone callback
-                            this._setIdleStateWithoutPillDestroy();
-                        } else {
-                            this._setRecordingState(false);
-                        }
-                    }
-                } catch (e) {
-                    // nicht still schlucken: auch Fehler beim Anzeigen der Pill landen hier
-                    console.error(`jt-dictate: Status: ${e}`);
-                    this._setRecordingState(false);
-                    this._statusItem.label.text = 'Backend nicht erreichbar';
-                    this._proxyReady = false;
-                    this._proxy = null;
-                }
-            }
-        );
     }
 
     _setIdleStateWithoutPillDestroy() {
@@ -1817,10 +1603,15 @@ class DictateIndicator extends PanelMenu.Button {
         this._icon.add_style_class_name('processing');
         this._icon.icon_name = 'emblem-synchronizing-symbolic';
 
-        let progressText;
+        // Das Modell lädt während der Texterkennung; danach läuft sie weiter bis State "idle".
         if (progress >= 1.0) {
-            progressText = 'Modell geladen!';
-        } else if (progress >= 0) {
+            this._statusItem.label.text = 'Text wird verarbeitet...';
+            this._toggleItem.label.text = 'Verarbeitung läuft...';
+            return;
+        }
+
+        let progressText;
+        if (progress >= 0) {
             let pct = Math.round(progress * 100);
             progressText = `${message} (${pct}%)`;
         } else {
@@ -1829,42 +1620,6 @@ class DictateIndicator extends PanelMenu.Button {
 
         this._statusItem.label.text = progressText;
         this._toggleItem.label.text = 'Modell wird geladen...';
-    }
-
-    _startStatusCheck() {
-        this._reconnectCounter = 0;
-        this._statusCheckId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
-            if (this._destroyed) return GLib.SOURCE_REMOVE;
-
-            if (this._proxyReady || this._backendStarting) {
-                this._reconnectCounter = 0;
-                this._updateStatus();
-            } else {
-                // Proxy nicht ready und Backend startet nicht —
-                // trotzdem regelmaeßig pruefen ob das Backend inzwischen laeuft
-                this._reconnectCounter++;
-                if (this._reconnectCounter % 5 === 0) {
-                    this._updateStatus();
-                }
-            }
-
-            return GLib.SOURCE_CONTINUE;
-        });
-    }
-
-    _stopStatusCheck() {
-        if (this._statusCheckId) {
-            GLib.source_remove(this._statusCheckId);
-            this._statusCheckId = null;
-        }
-        for (let id of this._reconnectIds) {
-            try {
-                GLib.source_remove(id);
-            } catch (e) {
-                // Timer already expired
-            }
-        }
-        this._reconnectIds = [];
     }
 
     // Linksklick = Aufnahme toggle, Rechtsklick = Menu toggle
@@ -1899,15 +1654,9 @@ class DictateIndicator extends PanelMenu.Button {
 
     destroy() {
         this._destroyed = true;
-        this._stopStatusCheck();
-        if (this._copiedSub) {
-            Gio.DBus.session.signal_unsubscribe(this._copiedSub);
-            this._copiedSub = 0;
-        }
-        if (this._signalId && this._proxy) {
-            this._proxy.disconnect(this._signalId);
-            this._signalId = null;
-        }
+        for (const id of this._subs)
+            Gio.DBus.session.signal_unsubscribe(id);
+        this._subs = [];
         this._destroyPill();
         super.destroy();
     }

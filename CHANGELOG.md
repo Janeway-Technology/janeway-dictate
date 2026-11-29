@@ -1,5 +1,9 @@
 # Changelog - JT Dictate
 
+## 0.3.1 — 2026-11-29
+
+janeway-dictate wird die Engine von Jane: `io.janeway.Dictate1.Transcribe` (offline, faster-whisper), keine eigene Aufnahme mehr, `de.jt.Dictate` bleibt ein Jahr als Alias auf `jane diktat`, die Pille zeigt Pegel und Zustand von jane-dictation.
+
 ## [0.3.0] - 2026-04-02
 
 Großes Animations-Update mit Processing-Visualisierung, Sound-Bibliothek, Browser-Demo und vollständiger Anpassbarkeit.

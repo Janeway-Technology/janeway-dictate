@@ -10,6 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$SCRIPT_DIR/.venv"
 BIN_LINK="$HOME/.local/bin/jt-dictate"
 DESKTOP_FILE="$HOME/.config/autostart/jt-dictate.desktop"
+DBUS_SERVICES_DIR="$HOME/.local/share/dbus-1/services"
 APP_DESKTOP="$HOME/.local/share/applications/jt-dictate.desktop"
 CONFIG_DIR="$HOME/.config/jt-dictate"
 EXTENSION_DIR="$HOME/.local/share/gnome-shell/extensions/jt-dictate@jt.tools"
@@ -61,7 +62,6 @@ get_package_names() {
             PKG_GOBJECT="python-gobject"
             PKG_DBUS="python-dbus"
             PKG_NOTIFY="libnotify"
-            PKG_PORTAUDIO="portaudio"
             PKG_VENV=""  # in python enthalten
             PKG_WL_CLIPBOARD="wl-clipboard"
             PKG_XCLIP="xclip"
@@ -72,7 +72,6 @@ get_package_names() {
             PKG_GOBJECT="python3-gobject"
             PKG_DBUS="python3-dbus"
             PKG_NOTIFY="libnotify"
-            PKG_PORTAUDIO="portaudio"
             PKG_VENV=""  # in python3 enthalten
             PKG_WL_CLIPBOARD="wl-clipboard"
             PKG_XCLIP="xclip"
@@ -83,7 +82,6 @@ get_package_names() {
             PKG_GOBJECT="python3-gi"
             PKG_DBUS="python3-dbus"
             PKG_NOTIFY="libnotify-bin gir1.2-notify-0.7"
-            PKG_PORTAUDIO="libportaudio2 portaudio19-dev"
             PKG_VENV="python3-venv"
             PKG_WL_CLIPBOARD="wl-clipboard"
             PKG_XCLIP="xclip"
@@ -94,7 +92,6 @@ get_package_names() {
             PKG_GOBJECT="python3-gobject"
             PKG_DBUS="python3-dbus-python"
             PKG_NOTIFY="libnotify-tools"
-            PKG_PORTAUDIO="portaudio"
             PKG_VENV=""
             PKG_WL_CLIPBOARD="wl-clipboard"
             PKG_XCLIP="xclip"
@@ -221,7 +218,7 @@ if [ "$PKG_MANAGER" = "unknown" ]; then
     echo ""
     echo "Du kannst die Abhängigkeiten manuell installieren:"
     echo "  - Python 3.10+ mit venv und pip"
-    echo "  - python-gobject / python-dbus / libnotify / portaudio"
+    echo "  - python-gobject / python-dbus / libnotify"
     echo "  - wl-clipboard (Wayland) oder xclip (X11)"
     echo ""
     echo "Danach erneut ./install.sh ausführen."
@@ -290,14 +287,6 @@ if ! check_command notify-send; then
 elif ! python3 -c "import gi; gi.require_version('Notify', '0.7'); from gi.repository import Notify" 2>/dev/null; then
     echo -e "${RED}✗${NC} Notify GI-Bindings nicht gefunden"
     MISSING_PKGS+=($PKG_NOTIFY)
-fi
-
-# PortAudio
-if ! check_library libportaudio; then
-    # Mehrere Pakete möglich (apt braucht dev + lib)
-    for pkg in $PKG_PORTAUDIO; do
-        MISSING_PKGS+=("$pkg")
-    done
 fi
 
 # Fehlende Pakete installieren
@@ -374,22 +363,13 @@ fi
 echo ""
 echo "6. Erstelle Desktop-Einträge..."
 
-# Autostart für Backend
-mkdir -p "$(dirname "$DESKTOP_FILE")"
-cat > "$DESKTOP_FILE" << EOF
-[Desktop Entry]
-Type=Application
-Name=JT Dictate Backend
-Comment=Speech-to-Text Backend Service
-Exec=$BIN_LINK
-Icon=audio-input-microphone
-Terminal=false
-Categories=Utility;Audio;
-X-GNOME-Autostart-enabled=true
-StartupNotify=false
-NoDisplay=true
-EOF
-echo -e "${GREEN}✓${NC} Autostart erstellt: $DESKTOP_FILE"
+# Engine per D-Bus-Aktivierung statt Autostart (startet beim ersten Transcribe-Aufruf)
+rm -f "$DESKTOP_FILE"
+mkdir -p "$DBUS_SERVICES_DIR"
+for svc in io.janeway.Dictate1.service de.jt.Dictate.service; do
+    sed "s|@BIN@|$BIN_LINK|" "$SCRIPT_DIR/dbus/$svc" > "$DBUS_SERVICES_DIR/$svc"
+done
+echo -e "${GREEN}✓${NC} D-Bus-Aktivierung installiert: $DBUS_SERVICES_DIR"
 
 # Application Desktop Entry
 mkdir -p "$(dirname "$APP_DESKTOP")"
@@ -421,13 +401,13 @@ echo -e "  ${YELLOW}1. GNOME Shell neu laden:${NC}"
 echo "     Wayland: Abmelden und wieder anmelden"
 echo "     X11:     Alt+F2 → 'r' eingeben → Enter"
 echo ""
-echo -e "  ${YELLOW}2. Backend starten:${NC}"
-echo "     ${GREEN}jt-dictate${NC}"
-echo "     (Startet automatisch beim nächsten Login)"
+echo -e "  ${YELLOW}2. Diktat:${NC}"
+echo "     Aufnahme und Kürzel liefert Jane (jane diktat toggle)."
+echo "     Die Engine startet bei Bedarf per D-Bus-Aktivierung."
 echo ""
 echo -e "${CYAN}Steuerung:${NC}"
 echo ""
-echo "  - ${GREEN}Linksklick${NC} auf Icon: Aufnahme starten/stoppen"
+echo "  - ${GREEN}Linksklick${NC} auf Icon: Aufnahme starten/stoppen (jane diktat toggle)"
 echo "  - ${GREEN}Rechtsklick${NC} auf Icon: Menü mit Einstellungen"
 echo ""
 echo -e "${CYAN}Einstellungen:${NC}"
@@ -435,22 +415,14 @@ echo ""
 echo "  - ${GREEN}Rechtsklick${NC} → Einstellungen → Alle Einstellungen..."
 echo "  - Oder: gnome-extensions prefs jt-dictate@jt.tools"
 echo ""
-echo -e "${CYAN}Tastenkürzel einrichten (optional):${NC}"
+echo -e "${CYAN}Tastenkürzel:${NC} legt Jane an (Super+D), sonst Befehl: ${GREEN}jane diktat toggle${NC}"
 echo ""
-echo "  1. Öffne: Einstellungen → Tastatur → Tastaturkürzel"
-echo "  2. Scrolle zu 'Eigene Tastaturkürzel' → '+'"
+echo -e "${CYAN}CLI-Befehle (leiten an Jane weiter):${NC}"
 echo ""
-echo "     Name:    JT Dictate Toggle"
-echo "     Befehl:  ${GREEN}jt-dictate --toggle${NC}"
-echo "     Kürzel:  (z.B. Super+D)"
-echo ""
-echo -e "${CYAN}CLI-Befehle:${NC}"
-echo ""
-echo "  jt-dictate           # Backend starten"
-echo "  jt-dictate --toggle  # Toggle Aufnahme"
-echo "  jt-dictate --start   # Aufnahme starten"
-echo "  jt-dictate --stop    # Aufnahme stoppen"
-echo "  jt-dictate --status  # Status anzeigen"
+echo "  jt-dictate --engine  # Engine von Hand starten"
+echo "  jt-dictate --toggle  # = jane diktat toggle"
+echo "  jt-dictate --start   # = jane diktat start"
+echo "  jt-dictate --stop    # = jane diktat stop"
 echo ""
 echo -e "${YELLOW}Hinweis:${NC} Beim ersten Start wird das Whisper-Modell"
 echo "heruntergeladen (~150MB für 'base'). Das dauert einmalig."
