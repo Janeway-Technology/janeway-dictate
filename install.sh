@@ -371,6 +371,9 @@ for svc in io.janeway.Dictate1.service de.jt.Dictate.service; do
 done
 echo -e "${GREEN}✓${NC} D-Bus-Aktivierung installiert: $DBUS_SERVICES_DIR"
 
+# App-Icon (hicolor, unabhängig vom gewählten Icon-Thema)
+install -Dm644 "$SCRIPT_DIR/io.janeway.Dictate.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/io.janeway.Dictate.svg"
+
 # Application Desktop Entry
 mkdir -p "$(dirname "$APP_DESKTOP")"
 cat > "$APP_DESKTOP" << EOF
@@ -379,7 +382,7 @@ Type=Application
 Name=JT Dictate
 Comment=Speech-to-Text für GNOME/Linux
 Exec=$BIN_LINK
-Icon=audio-input-microphone
+Icon=io.janeway.Dictate
 Terminal=false
 Categories=Utility;Audio;Accessibility;
 Keywords=speech;voice;dictate;transcribe;stt;whisper;
