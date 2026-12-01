@@ -1,5 +1,17 @@
 # Changelog - JT Dictate
 
+## 0.3.2 — 2026-12-01
+
+Verständliche Fehler, Diagnose und mehr Einstellungen für Profis.
+
+- Fehler in Klartext: fehlendes Modell (offline), zu wenig Speicher, GPU nicht nutzbar, unbekanntes Modell oder Sprache, unlesbare Aufnahme. Sie erscheinen im Menü und als GNOME-Meldung (auch bei ausgeschalteten Benachrichtigungen), per D-Bus als Signal `Failed(code, message)` und als Fehlername `io.janeway.Dictate1.Error.<code>`.
+- Neu: `jt-dictate --check` (Diagnose), `--download [Modell]` (Modell vorab laden, der Installer bietet es an), `--version`; Logdatei `~/.local/state/jt-dictate/engine.log`.
+- Neue Einstellungen: `device`, `compute_type`, `cpu_threads`, `beam_size`, `vad_filter`; Modelle `large-v3` und `turbo`; `language: "auto"`. Ungültige Werte fallen auf den Standard zurück und werden geloggt. Fehlt die GPU-Bibliothek, weicht die Engine einmal auf die CPU aus.
+- Fix: Die Prüfung "Modell schon geladen" hielt einen Marker-Wert für einen Treffer. Einstellungen werden atomar neu geladen (kein Zwischenzustand zwischen Hauptschleife und Worker).
+- Fix: Kein Häkchen mehr nach einem Fehler; fehlt Jane, kommt eine Meldung statt Stille.
+- Barrierefreiheit: das Panel-Symbol trägt den aktuellen Zustand als Screenreader-Name.
+- Tests für Einstellungen, Fehlerzuordnung und GPU-Rückfall.
+
 ## 0.3.1 — 2026-11-29
 
 janeway-dictate wird die Engine von Jane: `io.janeway.Dictate1.Transcribe` (offline, faster-whisper), keine eigene Aufnahme mehr, `de.jt.Dictate` bleibt ein Jahr als Alias auf `jane diktat`, die Pille zeigt Pegel und Zustand von jane-dictation.

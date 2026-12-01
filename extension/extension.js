@@ -1244,6 +1244,8 @@ class DictateIndicator extends PanelMenu.Button {
         this._destroyed = false;
         this._toggleInFlight = false;
         this._settings = Object.assign({}, DEFAULT_SETTINGS);
+        this._lastError = null;
+        this.accessible_name = 'JT Dictate: Bereit';
 
         // Icon
         this._icon = new St.Icon({
@@ -1272,6 +1274,26 @@ class DictateIndicator extends PanelMenu.Button {
         } catch (e) {
             this._settings = Object.assign({}, DEFAULT_SETTINGS);
         }
+    }
+
+    // Fehler immer zeigen (Menü + Meldung), auch wenn Benachrichtigungen aus sind.
+    _showError(message) {
+        if (this._destroyed) return;
+        this._lastError = message;
+        // kein Haeckchen nach einem Fehler: Pille ohne Fertig-Animation schliessen
+        if (this._wasProcessing) {
+            this._wasProcessing = false;
+            this._destroyPill();
+        }
+        this._statusItem.label.text = message;
+        this.accessible_name = `JT Dictate: Fehler. ${message}`;
+        _notify('JT Dictate', message);
+    }
+
+    _setStatus(text) {
+        this._lastError = null;
+        this._statusItem.label.text = text;
+        this.accessible_name = `JT Dictate: ${text}`;
     }
 
     _maybeNotify(title, body) {
@@ -1350,6 +1372,8 @@ class DictateIndicator extends PanelMenu.Button {
                 this._setLoadingState(
                     params.get_child_value(0).get_string()[0],
                     params.get_child_value(1).get_double());
+            } else if (signal === 'Failed') {
+                this._showError(params.get_child_value(1).get_string()[0]);
             }
         });
     }
@@ -1405,7 +1429,7 @@ class DictateIndicator extends PanelMenu.Button {
         settingsMenu.menu.addMenuItem(modelLabel);
 
         this._modelItems = {};
-        for (const model of ['tiny', 'base', 'small', 'medium']) {
+        for (const model of ['tiny', 'base', 'small', 'medium', 'large-v3', 'turbo']) {
             let item = new PopupMenu.PopupMenuItem(`  ${model}`);
             item.connect('activate', () => this._setModel(model));
             settingsMenu.menu.addMenuItem(item);
@@ -1495,7 +1519,7 @@ class DictateIndicator extends PanelMenu.Button {
     _setModel(model) {
         this._setSetting('model', model);
         this._markModel(model);
-        this._maybeNotify('JT Dictate', `Modell '${model}' wird beim nächsten Start geladen`);
+        this._maybeNotify('JT Dictate', `Modell '${model}' wird beim nächsten Diktat geladen (einmaliger Download, falls nötig)`);
     }
 
     _toggle() {
@@ -1513,12 +1537,22 @@ class DictateIndicator extends PanelMenu.Button {
                     p.wait_check_finish(result);
                 } catch (e) {
                     if (!this._destroyed)
-                        this._maybeNotify('JT Dictate', 'Diktat konnte nicht umgeschaltet werden (jane diktat toggle).');
+                        this._showError('Diktat konnte nicht umgeschaltet werden. Läuft Jane? Prüfen mit: jane diktat toggle');
                 }
             });
         } catch (e) {
             this._toggleInFlight = false;
-            this._maybeNotify('JT Dictate', `Jane nicht gefunden: ${e.message}`);
+            this._showError('Jane wurde nicht gefunden. Aufnahme und Tastenkürzel kommen von Jane.');
+        }
+    }
+
+    // Nach einem Fehler bleibt die Meldung im Menü stehen, bis die nächste Aufnahme beginnt.
+    _idleStatus() {
+        if (this._lastError) {
+            this._statusItem.label.text = this._lastError;
+            this.accessible_name = `JT Dictate: Fehler. ${this._lastError}`;
+        } else {
+            this._setStatus('Bereit');
         }
     }
 
@@ -1529,7 +1563,7 @@ class DictateIndicator extends PanelMenu.Button {
         this._icon.remove_style_class_name('processing');
         this._icon.icon_name = 'audio-input-microphone-symbolic';
         this._toggleItem.label.text = 'Aufnahme starten';
-        this._statusItem.label.text = 'Bereit';
+        this._idleStatus();
         // Pill bleibt fuer die done-Animation bestehen
     }
 
@@ -1546,7 +1580,7 @@ class DictateIndicator extends PanelMenu.Button {
             this._icon.icon_name = 'media-record-symbolic';
             this._icon.add_style_class_name('recording');
             this._toggleItem.label.text = 'Aufnahme stoppen';
-            this._statusItem.label.text = 'Aufnahme läuft...';
+            this._setStatus('Aufnahme läuft...');
 
             // Pill anzeigen — immer, egal ob Mausklick oder Tastenkuerzel
             if (!this._pill) {
@@ -1560,7 +1594,7 @@ class DictateIndicator extends PanelMenu.Button {
         } else {
             this._icon.icon_name = 'audio-input-microphone-symbolic';
             this._toggleItem.label.text = 'Aufnahme starten';
-            this._statusItem.label.text = 'Bereit';
+            this._idleStatus();
 
             this._destroyPill();
         }
@@ -1576,7 +1610,7 @@ class DictateIndicator extends PanelMenu.Button {
         this._icon.add_style_class_name('processing');
         this._icon.icon_name = 'emblem-synchronizing-symbolic';
         this._toggleItem.label.text = 'Verarbeitung läuft...';
-        this._statusItem.label.text = 'Text wird verarbeitet...';
+        this._setStatus('Text wird verarbeitet...');
 
         // Pill in Processing-Modus (mit Animation)
         if (!this._pill) {
@@ -1605,7 +1639,7 @@ class DictateIndicator extends PanelMenu.Button {
 
         // Das Modell lädt während der Texterkennung; danach läuft sie weiter bis State "idle".
         if (progress >= 1.0) {
-            this._statusItem.label.text = 'Text wird verarbeitet...';
+            this._setStatus('Text wird verarbeitet...');
             this._toggleItem.label.text = 'Verarbeitung läuft...';
             return;
         }
@@ -1618,7 +1652,7 @@ class DictateIndicator extends PanelMenu.Button {
             progressText = message;
         }
 
-        this._statusItem.label.text = progressText;
+        this._setStatus(progressText);
         this._toggleItem.label.text = 'Modell wird geladen...';
     }
 

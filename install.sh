@@ -391,6 +391,23 @@ mkdir -p "$CONFIG_DIR"
 echo -e "${GREEN}✓${NC} Config-Verzeichnis: $CONFIG_DIR"
 
 echo ""
+echo "7. Sprachmodell vorbereiten..."
+# Einmalig online laden, damit das erste Diktat sofort und offline klappt.
+if [ -t 0 ]; then
+    read -p "Modell 'base' (~150 MB) jetzt herunterladen? [J/n] " -n 1 -r
+    echo ""
+else
+    REPLY="n"
+fi
+if [[ ! $REPLY =~ ^[Nn]$ ]]; then
+    "$BIN_LINK" --download || echo -e "${YELLOW}⚠${NC}  Download fehlgeschlagen; später nachholen: jt-dictate --download"
+else
+    echo -e "${YELLOW}ℹ${NC}  Übersprungen. Später: jt-dictate --download"
+fi
+echo ""
+"$BIN_LINK" --check || true
+
+echo ""
 echo "╔══════════════════════════════════════════════════════════╗"
 echo "║               Installation abgeschlossen!                ║"
 echo "╚══════════════════════════════════════════════════════════╝"
@@ -419,11 +436,14 @@ echo -e "${CYAN}Tastenkürzel:${NC} legt Jane an (Super+D), sonst Befehl: ${GREE
 echo ""
 echo -e "${CYAN}CLI-Befehle (leiten an Jane weiter):${NC}"
 echo ""
-echo "  jt-dictate --engine  # Engine von Hand starten"
+echo "  jt-dictate --check    # Einrichtung prüfen"
+echo "  jt-dictate --download # Modell vorab laden"
+echo "  jt-dictate --engine   # Engine von Hand starten"
 echo "  jt-dictate --toggle  # = jane diktat toggle"
 echo "  jt-dictate --start   # = jane diktat start"
 echo "  jt-dictate --stop    # = jane diktat stop"
 echo ""
-echo -e "${YELLOW}Hinweis:${NC} Beim ersten Start wird das Whisper-Modell"
-echo "heruntergeladen (~150MB für 'base'). Das dauert einmalig."
+echo -e "${YELLOW}Hinweis:${NC} Ohne vorab geladenes Modell wird es beim ersten Diktat"
+echo "heruntergeladen (~150MB für 'base'). Prüfen jederzeit: jt-dictate --check"
+echo "Log: ~/.local/state/jt-dictate/engine.log"
 echo ""

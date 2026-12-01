@@ -30,7 +30,8 @@ Click the panel icon or press a hotkey, speak, and your speech is transcribed of
 - **Settings & theme export/import** as JSON
 - **Optional GNOME notifications** (disabled by default)
 - **Clipboard integration**: Jane copies the text; the extension sets it through GNOME Shell
-- **Multiple Whisper models**: tiny / base / small / medium
+- **Multiple Whisper models**: tiny / base / small / medium / large-v3 / turbo, optional GPU (`device`, `compute_type`)
+- **Plain-language errors, `--check` diagnostics and a log file** (see Advanced configuration)
 - **CLI control**: `--toggle`, `--start`, `--stop` forward to `jane diktat ...`
 - **D-Bus engine**: `io.janeway.Dictate1.Transcribe(path, language)`; `de.jt.Dictate` stays as an alias
 
@@ -122,6 +123,9 @@ When recording starts, a floating pill overlay appears on screen with:
 
 ### CLI
 ```bash
+jt-dictate --check      # Check setup: model, dependencies, Jane, clipboard, settings in use
+jt-dictate --download   # Fetch the configured model once (needs internet), then work offline
+jt-dictate --version
 jt-dictate --engine     # Start the engine by hand (normally D-Bus activated)
 jt-dictate --toggle     # = jane diktat toggle
 jt-dictate --start      # = jane diktat start
@@ -191,7 +195,8 @@ gnome-extensions prefs jt-dictate@jt.tools
 
 | Theme | Description |
 |-------|-------------|
-| **Default** | GNOME standard blue-to-red gradient |
+| **Jaynix** (default) | Blue to magenta to red gradient, tinted glass; **Jaynix Hell** for light mode |
+| **Standard** | GNOME standard blue-to-red gradient |
 | **Neon** | Bright green/pink on dark background |
 | **Minimal** | Subtle white, no border/shadow |
 | **Ocean** | Blue tones with cyan gradient |
@@ -210,19 +215,64 @@ Custom themes are stored in `~/.config/jt-dictate/themes/`.
 | Model | Size | Speed | Accuracy |
 |-------|------|-------|----------|
 | `tiny` | ~75 MB | Very fast | Good |
-| `base` | ~150 MB | Fast | Very good |
+| `base` (default) | ~150 MB | Fast | Very good |
 | `small` | ~500 MB | Medium | Excellent |
 | `medium` | ~1.5 GB | Slow | Outstanding |
+| `large-v3` | ~3 GB | Very slow on CPU | Best |
+| `turbo` | ~1.6 GB | Medium (close to `large-v3` quality) | Excellent |
 
-The model is downloaded automatically on first use.
+Pick one in the panel menu (Einstellungen → Whisper-Modell) or in `settings.json`. The model is
+downloaded on first use; run `jt-dictate --download` beforehand (the installer offers it) so the
+first dictation works instantly and offline. Models are cached by Hugging Face under
+`~/.cache/huggingface/hub`.
+
+## Advanced configuration
+
+`~/.config/jt-dictate/settings.json` (the extension writes to the same file; unknown keys are kept).
+The engine re-reads it before every recognition, no restart needed. Invalid values fall back to the
+default and are logged.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `model` | `"base"` | `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`, a local model directory or a Hugging Face repo `org/name` |
+| `language` | `null` | `null`/`"auto"` detects the language, else a code such as `"de"`, `"en"` (faster and more accurate when you always speak one language) |
+| `device` | `"cpu"` | `cpu`, `cuda` or `auto`. If the GPU libraries are missing the engine falls back to the CPU once and logs it |
+| `compute_type` | `"int8"` | `int8`, `int8_float16`, `float16`, `float32`, ... (`float16` for GPUs) |
+| `cpu_threads` | `0` | `0` = automatic |
+| `beam_size` | `5` | 1 (fastest) to 10 |
+| `vad_filter` | `true` | Skip silence before recognition |
+| `sound_enabled`, `sound_*`, `notifications_enabled` | | Sounds and notifications (see the preferences panel) |
+
+### Logs and diagnostics
+
+- Log file: `~/.local/state/jt-dictate/engine.log` (rotating, never contains dictated text).
+  `JT_DICTATE_DEBUG=1 jt-dictate --engine` logs more.
+- Errors reach you in clear words (panel menu and a GNOME message, even with notifications off) and on
+  D-Bus: the signal `Failed(code, message)` and the error name `io.janeway.Dictate1.Error.<code>`.
+  Codes: `ModelUnavailable`, `InvalidModel`, `InvalidLanguage`, `OutOfMemory`, `DeviceUnavailable`,
+  `AudioUnreadable`, `EngineBroken`, `InvalidPath`, `Failed`.
+- Watch the bus: `busctl --user monitor io.janeway.Dictate1`.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---------|-----|
+| Nothing happens on the key / icon click | `jt-dictate --check`; Jane must be installed (`jane diktat toggle` works in a terminal) |
+| "Sprachmodell fehlt" | No internet on first use: run `jt-dictate --download` while online |
+| "Zu wenig Speicher" | Choose a smaller model |
+| "Grafikkarte lässt sich nicht nutzen" | Set `"device": "cpu"` or install the CUDA libraries |
+| Text is not in the clipboard | Wayland needs `wl-clipboard`, X11 `xclip`; the extension itself sets the clipboard through GNOME Shell |
+| No sounds | Install `paplay` (libpulse / pulseaudio-utils) or set `"sound_enabled": false` |
+| Extension missing after install | Wayland: log out and in. Check with `gnome-extensions list` |
 
 ## Architecture
 
 ```
 jt-dictate.py          # Headless engine (D-Bus service io.janeway.Dictate1, whisper)
 dictate_path.py        # Path check for Transcribe (no D-Bus/whisper import)
+dictate_config.py      # Settings validation and plain-language error mapping (no D-Bus/whisper import)
 dbus/                  # D-Bus activation files (@BIN@ filled in by install.sh)
-tests/test_pfad.py     # python3 -m unittest tests.test_pfad
+tests/                 # python3 -m unittest discover tests (test_engine needs python-gobject and python-dbus)
 extension/
   extension.js              # GNOME Shell Extension (panel icon, pill overlay, visualizations)
   prefs.js                  # Preferences panel (Adw/GTK4)
